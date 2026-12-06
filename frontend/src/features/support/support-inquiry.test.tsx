@@ -61,6 +61,9 @@ describe("SupportInquiry", () => {
     expect(
       await screen.findByText("Choose to create a synthetic support inquiry"),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText("Email").getAttribute("aria-describedby")).toMatch(
+      /-email-error$/,
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
