@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SupportInquiry } from "./support-inquiry";
@@ -62,6 +62,24 @@ describe("SupportInquiry", () => {
       await screen.findByText("Choose to create a synthetic support inquiry"),
     ).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("associates support validation with this form instance", async () => {
+    renderInquiry();
+    startForm();
+    fireEvent.click(screen.getByLabelText("I want to create a synthetic support inquiry."));
+    fireEvent.change(screen.getByLabelText("Last name"), { target: { value: "Lovelace" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ada@example.test" } });
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Delivery question" } });
+    fireEvent.change(screen.getByLabelText("Summary"), {
+      target: { value: "Please review delivery options." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review inquiry" }));
+
+    const firstName = screen.getByLabelText("First name");
+    const error = await screen.findByText("Enter your first name");
+    expect(firstName).toHaveAttribute("aria-describedby", error.id);
+    expect(error.id).toContain("first-name-error");
   });
 
   it("sends same-session contact reuse only after explicit consent", async () => {
@@ -225,7 +243,8 @@ describe("SupportInquiry", () => {
     await screen.findByRole("button", { name: "Check inquiry status" });
     fireEvent.click(screen.getByRole("button", { name: "Check inquiry status" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("not been confirmed");
-    expect(screen.getByRole("button", { name: "Edit inquiry" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Edit inquiry" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Retry inquiry safely" }));
 
     expect(await screen.findByText("Reference: S-20261120-003")).toBeInTheDocument();
@@ -260,21 +279,28 @@ describe("SupportInquiry", () => {
 
   it("ignores a review response that resolves after cancellation", async () => {
     let resolveReview: ((value: Response) => void) | undefined;
+    let reviewAttempts = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        () =>
-          new Promise<Response>((resolve) => {
+      vi.fn(() => {
+        reviewAttempts += 1;
+        if (reviewAttempts === 1) {
+          return new Promise<Response>((resolve) => {
             resolveReview = resolve;
-          }),
-      ),
+          });
+        }
+        return Promise.resolve(response(reviewResponse()));
+      }),
     );
     renderInquiry();
     startForm();
     fillInquiry();
     fireEvent.click(screen.getByRole("button", { name: "Review inquiry" }));
+    await waitFor(() => expect(resolveReview).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    resolveReview?.(response(reviewResponse()));
+    await act(async () => {
+      resolveReview?.(response(reviewResponse()));
+    });
 
     expect(
       await screen.findByRole("button", { name: "Start support inquiry" }),
@@ -282,5 +308,11 @@ describe("SupportInquiry", () => {
     expect(
       screen.queryByRole("heading", { name: "Review support inquiry" }),
     ).not.toBeInTheDocument();
+
+    startForm();
+    fireEvent.click(screen.getByRole("button", { name: "Review inquiry" }));
+    expect(
+      await screen.findByRole("heading", { name: "Review support inquiry" }),
+    ).toBeInTheDocument();
   });
 });

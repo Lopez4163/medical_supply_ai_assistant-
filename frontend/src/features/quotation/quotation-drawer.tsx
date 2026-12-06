@@ -10,6 +10,11 @@ import type { DraftQuoteController } from "./use-draft-quote";
 
 type QuotationDrawerProps = { controller: DraftQuoteController };
 
+type QuantityOverride = {
+  baselineQuantity: number;
+  value: string;
+};
+
 function errorMessage(error: unknown): string {
   if (error instanceof ApiClientError && error.status === 409) {
     return "The quotation changed. Refresh it before trying again.";
@@ -21,14 +26,8 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
   const [isOpen, setOpen] = useState(false);
   const [view, setView] = useState<"draft" | "review">("draft");
   const [reviewDraft, setReviewDraft] = useState<DraftQuotePublic | null>(null);
-  const [quantityState, setQuantityState] = useState<{
-    draftVersion: number | null;
-    values: Record<string, string>;
-  }>({ draftVersion: null, values: {} });
-  const [quantityErrorState, setQuantityErrorState] = useState<{
-    draftVersion: number | null;
-    values: Record<string, string>;
-  }>({ draftVersion: null, values: {} });
+  const [quantityOverrides, setQuantityOverrides] = useState<Record<string, QuantityOverride>>({});
+  const [quantityErrors, setQuantityErrors] = useState<Record<string, string>>({});
   const triggerRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const draft = controller.draft;
@@ -37,11 +36,13 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
     if (isOpen) closeRef.current?.focus();
   }, [isOpen]);
 
-  // Server acknowledgement changes the draft version. Do not let an old local input mask it.
-  const draftVersion = draft?.version ?? null;
-  const quantity = quantityState.draftVersion === draftVersion ? quantityState.values : {};
-  const quantityError =
-    quantityErrorState.draftVersion === draftVersion ? quantityErrorState.values : {};
+  function displayedQuantity(lineId: string, authoritativeQuantity: number): string {
+    const override = quantityOverrides[lineId];
+    // An authoritative change clears only this line's edit. Other unsaved line edits persist.
+    return override?.baselineQuantity === authoritativeQuantity
+      ? override.value
+      : String(authoritativeQuantity);
+  }
 
   function closeDrawer() {
     setOpen(false);
@@ -51,13 +52,10 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
   function updateLine(lineId: string, value: string) {
     const nextQuantity = Number(value);
     if (!Number.isInteger(nextQuantity) || nextQuantity <= 0) {
-      setQuantityErrorState({
-        draftVersion,
-        values: { ...quantityError, [lineId]: "Enter a positive whole quantity." },
-      });
+      setQuantityErrors({ ...quantityErrors, [lineId]: "Enter a positive whole quantity." });
       return;
     }
-    setQuantityErrorState({ draftVersion, values: { ...quantityError, [lineId]: "" } });
+    setQuantityErrors({ ...quantityErrors, [lineId]: "" });
     controller.updateLine(lineId, nextQuantity);
   }
 
@@ -129,34 +127,37 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
                   Quantity
                   <input
                     aria-describedby={
-                      quantityError[line.id] ? `line-quantity-error-${line.id}` : undefined
+                      quantityErrors[line.id] ? `line-quantity-error-${line.id}` : undefined
                     }
                     className="ml-2 w-20 rounded border p-1"
                     min="1"
                     onChange={(event) =>
-                      setQuantityState({
-                        draftVersion,
-                        values: { ...quantity, [line.id]: event.target.value },
+                      setQuantityOverrides({
+                        ...quantityOverrides,
+                        [line.id]: {
+                          baselineQuantity: line.requested_quantity,
+                          value: event.target.value,
+                        },
                       })
                     }
                     type="number"
-                    value={quantity[line.id] ?? String(line.requested_quantity)}
+                    value={displayedQuantity(line.id, line.requested_quantity)}
                   />
                 </label>
-                {quantityError[line.id] ? (
+                {quantityErrors[line.id] ? (
                   <p
                     className="mt-1 text-sm text-red-800"
                     id={`line-quantity-error-${line.id}`}
                     role="alert"
                   >
-                    {quantityError[line.id]}
+                    {quantityErrors[line.id]}
                   </p>
                 ) : null}
                 <div className="mt-2 flex gap-3">
                   <button
                     disabled={controller.isPending}
                     onClick={() =>
-                      updateLine(line.id, quantity[line.id] ?? String(line.requested_quantity))
+                      updateLine(line.id, displayedQuantity(line.id, line.requested_quantity))
                     }
                     type="button"
                   >
@@ -208,11 +209,11 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
         {controller.retryOperation ? (
           <button
             className="mt-2 underline"
-            disabled={controller.isPending}
+            disabled={controller.isReconciling}
             onClick={controller.retryLastOperation}
             type="button"
           >
-            Retry draft change
+            {controller.canRetryOperation ? "Retry draft change" : "Check draft change"}
           </button>
         ) : null}
       </aside>

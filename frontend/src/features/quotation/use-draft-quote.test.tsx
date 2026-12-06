@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useDraftQuote } from "./use-draft-quote";
@@ -55,6 +55,9 @@ function DraftHarness({
       >
         Add
       </button>
+      <button onClick={() => void quote.draftQuery.refetch()} type="button">
+        Background refresh
+      </button>
       <button
         onClick={() => quote.updateLine("9dc44386-ff7b-4c47-9779-15d13e5b3b0a", 3)}
         type="button"
@@ -68,12 +71,8 @@ function DraftHarness({
         Remove
       </button>
       {quote.retryOperation ? (
-        <button
-          disabled={!quote.canRetryOperation}
-          onClick={quote.retryLastOperation}
-          type="button"
-        >
-          Retry
+        <button disabled={quote.isReconciling} onClick={quote.retryLastOperation} type="button">
+          {quote.canRetryOperation ? "Retry" : "Check"}
         </button>
       ) : null}
       {quote.error ? <p role="alert">request failed</p> : null}
@@ -172,6 +171,33 @@ describe("useDraftQuote", () => {
     expect(retry.operation_id).toBe(first.operation_id);
   });
 
+  it("keeps new draft actions locked until an uncertain operation is reconciled", async () => {
+    let draftReads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/quotations/draft")) {
+          draftReads += 1;
+          if (draftReads === 2) return Promise.reject(new TypeError("draft unavailable"));
+          return Promise.resolve(response({ draft: null }));
+        }
+        if (init?.method === "POST") return Promise.reject(new TypeError("network unavailable"));
+        throw new Error(`Unexpected request ${url}`);
+      }),
+    );
+    renderHarness();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByRole("button", { name: "Check" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+  });
+
   it("refreshes the draft after a version conflict without offering an unsafe retry", async () => {
     const refreshed = draft(4, 4);
     let draftReads = 0;
@@ -193,6 +219,46 @@ describe("useDraftQuote", () => {
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     await screen.findByText("version:4");
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it("reconciles with a post-write draft read when an older read is in flight", async () => {
+    let draftReads = 0;
+    let resolveOlderRead: ((value: Response) => void) | undefined;
+    let olderReadAborted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/quotations/draft")) {
+          draftReads += 1;
+          if (draftReads === 1) return Promise.resolve(response({ draft: draft(1, 1) }));
+          if (draftReads === 2) {
+            return new Promise<Response>((resolve) => {
+              resolveOlderRead = resolve;
+              init?.signal?.addEventListener("abort", () => {
+                olderReadAborted = true;
+              });
+            });
+          }
+          return Promise.resolve(response({ draft: draft(2, 3) }));
+        }
+        if (init?.method === "PATCH") return Promise.reject(new TypeError("network unavailable"));
+        throw new Error(`Unexpected request ${url}`);
+      }),
+    );
+    renderHarness();
+
+    await screen.findByText("version:1");
+    fireEvent.click(screen.getByRole("button", { name: "Background refresh" }));
+    await waitFor(() => expect(resolveOlderRead).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+
+    await screen.findByText("version:2");
+    expect(olderReadAborted).toBe(true);
+    await act(async () => {
+      resolveOlderRead?.(response({ draft: draft(1, 1) }));
+    });
+    expect(screen.getByText("version:2")).toBeInTheDocument();
   });
 
   it("does not retain a replaced guest's draft while the new conversation is loading", async () => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 
@@ -102,6 +102,8 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
   const [canRetrySubmission, setCanRetrySubmission] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const reviewRequestId = useRef(0);
+  const errorIdPrefix = useId();
+  const errorId = (field: string) => `${errorIdPrefix}-${field}-error`;
   const form = useForm<SupportFormValues>({
     defaultValues: {
       conversation_context: "",
@@ -120,6 +122,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
 
   function cancel() {
     reviewRequestId.current += 1;
+    setReviewing(false);
     setStage("intro");
     setReview(null);
     setConfirmed(false);
@@ -243,8 +246,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
   }
 
   if (stage === "review" && review) {
-    const reconciliationRequired = uncertain && !canRetrySubmission;
-    const controlsLocked = isSubmitting || isReconciling || reconciliationRequired;
+    const controlsLocked = isSubmitting || isReconciling || uncertain;
     return (
       <section
         aria-label="Review support inquiry"
@@ -359,7 +361,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
               First name
               <input
                 aria-describedby={
-                  form.formState.errors.first_name ? "support-first-name-error" : undefined
+                  form.formState.errors.first_name ? errorId("first-name") : undefined
                 }
                 className="mt-1 block w-full rounded border p-2"
                 {...form.register("first_name")}
@@ -369,7 +371,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
               Last name
               <input
                 aria-describedby={
-                  form.formState.errors.last_name ? "support-last-name-error" : undefined
+                  form.formState.errors.last_name ? errorId("last-name") : undefined
                 }
                 className="mt-1 block w-full rounded border p-2"
                 {...form.register("last_name")}
@@ -378,7 +380,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
             <label className="block text-sm">
               Email
               <input
-                aria-describedby={form.formState.errors.email ? "support-email-error" : undefined}
+                aria-describedby={form.formState.errors.email ? errorId("email") : undefined}
                 className="mt-1 block w-full rounded border p-2"
                 type="email"
                 {...form.register("email")}
@@ -387,7 +389,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
             <label className="block text-sm">
               Phone
               <input
-                aria-describedby={form.formState.errors.phone ? "support-phone-error" : undefined}
+                aria-describedby={form.formState.errors.phone ? errorId("phone") : undefined}
                 className="mt-1 block w-full rounded border p-2"
                 type="tel"
                 {...form.register("phone")}
@@ -396,49 +398,49 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
           </>
         )}
         {form.formState.errors.first_name ? (
-          <p id="support-first-name-error" className="text-sm text-red-800" role="alert">
+          <p id={errorId("first-name")} className="text-sm text-red-800" role="alert">
             {form.formState.errors.first_name.message}
           </p>
         ) : null}
         {form.formState.errors.last_name ? (
-          <p id="support-last-name-error" className="text-sm text-red-800" role="alert">
+          <p id={errorId("last-name")} className="text-sm text-red-800" role="alert">
             {form.formState.errors.last_name.message}
           </p>
         ) : null}
         {form.formState.errors.email ? (
-          <p id="support-email-error" className="text-sm text-red-800" role="alert">
+          <p id={errorId("email")} className="text-sm text-red-800" role="alert">
             {form.formState.errors.email.message}
           </p>
         ) : null}
         {form.formState.errors.phone ? (
-          <p id="support-phone-error" className="text-sm text-red-800" role="alert">
+          <p id={errorId("phone")} className="text-sm text-red-800" role="alert">
             {form.formState.errors.phone.message}
           </p>
         ) : null}
         <label className="block text-sm">
           Subject
           <input
-            aria-describedby={form.formState.errors.subject ? "support-subject-error" : undefined}
+            aria-describedby={form.formState.errors.subject ? errorId("subject") : undefined}
             className="mt-1 block w-full rounded border p-2"
             {...form.register("subject")}
           />
         </label>
         {form.formState.errors.subject ? (
-          <p id="support-subject-error" className="text-sm text-red-800" role="alert">
+          <p id={errorId("subject")} className="text-sm text-red-800" role="alert">
             {form.formState.errors.subject.message}
           </p>
         ) : null}
         <label className="block text-sm">
           Summary
           <textarea
-            aria-describedby={form.formState.errors.summary ? "support-summary-error" : undefined}
+            aria-describedby={form.formState.errors.summary ? errorId("summary") : undefined}
             className="mt-1 block w-full rounded border p-2"
             rows={3}
             {...form.register("summary")}
           />
         </label>
         {form.formState.errors.summary ? (
-          <p id="support-summary-error" className="text-sm text-red-800" role="alert">
+          <p id={errorId("summary")} className="text-sm text-red-800" role="alert">
             {form.formState.errors.summary.message}
           </p>
         ) : null}
@@ -446,7 +448,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
           Optional conversation context
           <textarea
             aria-describedby={
-              form.formState.errors.conversation_context ? "support-context-error" : undefined
+              form.formState.errors.conversation_context ? errorId("context") : undefined
             }
             className="mt-1 block w-full rounded border p-2"
             rows={2}
@@ -454,7 +456,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
           />
         </label>
         {form.formState.errors.conversation_context ? (
-          <p id="support-context-error" className="text-sm text-red-800" role="alert">
+          <p id={errorId("context")} className="text-sm text-red-800" role="alert">
             {form.formState.errors.conversation_context.message}
           </p>
         ) : null}

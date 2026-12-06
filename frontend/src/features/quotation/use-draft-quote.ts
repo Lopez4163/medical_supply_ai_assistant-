@@ -37,11 +37,26 @@ export function useDraftQuote(conversationId: string) {
     queryFn: ({ signal }) => getDraftQuote(signal),
   });
   const refreshDraft = useCallback(async () => {
+    // Reconciliation must start after the write outcome. Cancelling the query prevents an older
+    // in-flight read from being reused or replacing newer authoritative draft data.
+    await queryClient.cancelQueries({ queryKey: key });
     return queryClient.fetchQuery({
       queryKey: key,
-      queryFn: () => getDraftQuote(),
+      queryFn: ({ signal }) => getDraftQuote(signal),
     });
   }, [key, queryClient]);
+  const reconcileDraft = useCallback(async () => {
+    setCanRetryOperation(false);
+    setReconciling(true);
+    try {
+      await refreshDraft();
+      setCanRetryOperation(true);
+    } catch {
+      // The retained operation remains the only safe action until a later recheck succeeds.
+    } finally {
+      setReconciling(false);
+    }
+  }, [refreshDraft]);
   const mutation = useMutation({
     mutationFn: async (operation: DraftOperation): Promise<DraftQuotePublic> => {
       switch (operation.kind) {
@@ -80,16 +95,7 @@ export function useDraftQuote(conversationId: string) {
       // A network failure might have committed. Refresh authoritative state before offering the
       // same idempotent operation for retry.
       setRetryOperation(operation);
-      setCanRetryOperation(false);
-      setReconciling(true);
-      try {
-        await refreshDraft();
-        setCanRetryOperation(true);
-      } catch {
-        // Keep the stable operation id, but do not enable a retry until reconciliation succeeds.
-      } finally {
-        setReconciling(false);
-      }
+      await reconcileDraft();
     },
   });
   const expectedVersion = draftQuery.data?.draft?.version ?? 0;
@@ -136,8 +142,13 @@ export function useDraftQuote(conversationId: string) {
     [draftQuery.data, expectedVersion, isReconciling, mutation],
   );
   const retryLastOperation = useCallback(() => {
-    if (retryOperation && canRetryOperation && !isReconciling) mutation.mutate(retryOperation);
-  }, [canRetryOperation, isReconciling, mutation, retryOperation]);
+    if (!retryOperation || isReconciling) return;
+    if (!canRetryOperation) {
+      void reconcileDraft();
+      return;
+    }
+    mutation.mutate(retryOperation);
+  }, [canRetryOperation, isReconciling, mutation, reconcileDraft, retryOperation]);
 
   return {
     addLine,
@@ -145,7 +156,8 @@ export function useDraftQuote(conversationId: string) {
     draftQuery,
     error: mutation.error,
     canRetryOperation,
-    isPending: draftQuery.isPending || mutation.isPending || isReconciling,
+    isPending:
+      draftQuery.isPending || mutation.isPending || isReconciling || Boolean(retryOperation),
     isReconciling,
     refreshDraft,
     removeLine,

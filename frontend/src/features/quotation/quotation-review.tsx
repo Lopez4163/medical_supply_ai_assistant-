@@ -244,8 +244,9 @@ export function QuotationReview({
   }
 
   if (review && !staleReview) {
-    const reconciliationRequired = uncertain && !canRetrySubmission;
-    const controlsLocked = isSubmitting || isReconciling || reconciliationRequired;
+    // A reconciliation 404 is only an observation, not proof that the original request failed.
+    // Keep the stable operation recoverable until a retry or reconciliation resolves it.
+    const controlsLocked = isSubmitting || isReconciling || uncertain;
     return (
       <section aria-label="Review quotation" className="mt-4">
         <h2 className="text-lg font-semibold">Review quotation</h2>
@@ -382,6 +383,7 @@ export function QuotationReview({
         Phone
         <input
           aria-describedby={form.formState.errors.phone ? "phone-error" : undefined}
+          aria-invalid={Boolean(form.formState.errors.phone)}
           className="mt-1 block w-full rounded border p-2"
           type="tel"
           {...form.register("phone")}

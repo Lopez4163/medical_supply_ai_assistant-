@@ -86,6 +86,18 @@ describe("QuotationReview", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("marks an invalid phone field and associates its validation message", async () => {
+    renderReview();
+    fillValidContact();
+    fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "1".repeat(41) } });
+    fireEvent.click(screen.getByRole("button", { name: "Review quotation" }));
+
+    const phone = screen.getByLabelText("Phone");
+    const error = await screen.findByText("Too big: expected string to have <=40 characters");
+    expect(phone).toHaveAttribute("aria-invalid", "true");
+    expect(phone).toHaveAttribute("aria-describedby", error.id);
+  });
+
   it("cancels review collection without making a protected request", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -198,7 +210,8 @@ describe("QuotationReview", () => {
     await screen.findByRole("button", { name: "Check submission status" });
     fireEvent.click(screen.getByRole("button", { name: "Check submission status" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("not been confirmed");
-    expect(screen.getByRole("button", { name: "Edit review" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Edit review" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Retry submission safely" }));
 
     expect(await screen.findByText("Reference: Q-20261120-003")).toBeInTheDocument();
