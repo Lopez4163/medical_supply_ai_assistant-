@@ -14,6 +14,9 @@ type ProductResultsProps = {
   resultContext?: "search" | "alternatives";
   nextCursor: string | null;
   onShowMore: (cursor: string) => void;
+  onAddToQuote?: (sku: string, quantity: number) => void;
+  isAddingToQuote?: boolean;
+  addToQuoteError?: string | null;
 };
 
 function productGroups(products: ProductCardPublic[]): ProductCardPublic[][] {
@@ -67,6 +70,9 @@ export function ProductResults({
   resultContext = "search",
   nextCursor,
   onShowMore,
+  onAddToQuote,
+  addToQuoteError,
+  isAddingToQuote = false,
 }: ProductResultsProps) {
   const availableProducts = products.slice(0, resultContext === "alternatives" ? 3 : 5);
   const groups = useMemo(() => productGroups(availableProducts), [availableProducts]);
@@ -74,6 +80,7 @@ export function ProductResults({
   const activeSku = availableProducts.some((product) => product.sku === selectedSku)
     ? selectedSku
     : null;
+  const requiresSelection = Boolean(onAddToQuote);
 
   if (availableProducts.length === 0) {
     return <p className="text-sm text-slate-700">No matching products were returned.</p>;
@@ -81,6 +88,11 @@ export function ProductResults({
 
   return (
     <section aria-label="Product results" className="space-y-3">
+      {addToQuoteError ? (
+        <p className="text-sm text-red-800" role="alert">
+          {addToQuoteError}
+        </p>
+      ) : null}
       {groups.map((variants) => (
         <section key={variants[0].product_id}>
           {variants.length > 1 ? (
@@ -107,9 +119,12 @@ export function ProductResults({
             {variants.map((product) => (
               <ProductCard
                 isSelected={activeSku === product.sku}
+                isAddingToQuote={isAddingToQuote}
                 key={product.sku}
+                onAddToQuote={onAddToQuote}
                 onSelect={setSelectedSku}
                 product={product}
+                requiresSelection={requiresSelection}
               />
             ))}
           </div>
