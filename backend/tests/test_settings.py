@@ -30,6 +30,23 @@ def test_settings_require_a_long_session_token_hash_secret() -> None:
         )
 
 
+def test_settings_validate_configurable_mock_chat_cursor_ttl() -> None:
+    settings = Settings(
+        database_url="postgresql+psycopg://localhost/medical_supply",
+        session_token_hash_secret=SecretStr("a" * 32),
+        mock_chat_cursor_ttl_seconds=120,
+    )
+
+    assert settings.mock_chat_cursor_ttl_seconds == 120
+
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        Settings(
+            database_url="postgresql+psycopg://localhost/medical_supply",
+            session_token_hash_secret=SecretStr("a" * 32),
+            mock_chat_cursor_ttl_seconds=0,
+        )
+
+
 @pytest.mark.parametrize(
     "secret",
     [

@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from hashlib import sha256
 from hmac import compare_digest, new
 from json import dumps, loads
+from time import time
 from typing import Protocol
 from uuid import uuid5
 
@@ -476,8 +477,15 @@ class MockChatService:
         return words or None
 
     def _encode_cursor(self, *, guest: GuestContext, query: str | None, offset: int) -> str:
+        expires_at = int(time()) + self._settings.mock_chat_cursor_ttl_seconds
         payload = dumps(
-            {"guest": str(guest.guest_session_id), "offset": offset, "query": query, "version": 1},
+            {
+                "expires_at": expires_at,
+                "guest": str(guest.guest_session_id),
+                "offset": offset,
+                "query": query,
+                "version": 1,
+            },
             separators=(",", ":"),
             sort_keys=True,
         ).encode()
@@ -512,6 +520,8 @@ class MockChatService:
                 not isinstance(payload, dict)
                 or payload.get("version") != 1
                 or payload.get("guest") != str(guest.guest_session_id)
+                or type(payload.get("expires_at")) is not int
+                or payload["expires_at"] <= int(time())
                 or not isinstance(payload.get("offset"), int)
                 or payload["offset"] < _RESULTS_PER_PAGE
                 or payload["offset"] % _RESULTS_PER_PAGE != 0

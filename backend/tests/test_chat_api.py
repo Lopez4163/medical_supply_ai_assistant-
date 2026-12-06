@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
@@ -26,7 +27,7 @@ from app.models.quotation import OutboxJob, QuoteDraft, QuoteDraftLine, QuoteSub
 from app.schemas.chat import ChatTurnRequest
 from app.services.chat import ChatService
 from app.services.conversations import ConversationService
-from app.services.sessions import SessionService
+from app.services.sessions import GuestContext, SessionService
 
 
 @pytest_asyncio.fixture
@@ -182,6 +183,10 @@ async def test_chat_paginates_results_with_a_session_scoped_signed_cursor(
         "/api/v1/chat/messages",
         json={"client_message_id": str(uuid4()), "text": "show more", "cursor": f"{cursor}x"},
     )
+    malformed = await client.post(
+        "/api/v1/chat/messages",
+        json={"client_message_id": str(uuid4()), "text": "show more", "cursor": "not-a-cursor"},
+    )
 
     first_skus = {
         product["sku"] for product in first.json()["elements"][0]["result_set"]["products"]
@@ -192,6 +197,50 @@ async def test_chat_paginates_results_with_a_session_scoped_signed_cursor(
     assert second.status_code == 200
     assert len(second_skus) <= 5 and first_skus.isdisjoint(second_skus)
     assert invalid.status_code == 200 and invalid.json()["elements"] == []
+    assert malformed.status_code == 200 and malformed.json()["elements"] == []
+
+
+@pytest.mark.asyncio
+async def test_chat_rejects_expired_and_cross_session_result_cursors(
+    chat_client: tuple[httpx.AsyncClient, AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, session = chat_client
+    monkeypatch.setattr("app.services.chat.time", lambda: 1_000)
+    assert (await client.post("/api/v1/sessions")).status_code == 201
+    first = await client.post(
+        "/api/v1/chat/messages",
+        json={"client_message_id": str(uuid4()), "text": "Search products"},
+    )
+    cursor = first.json()["elements"][0]["result_set"]["next_cursor"]
+    assert cursor is not None
+
+    monkeypatch.setattr("app.services.chat.time", lambda: 1_301)
+    expired = await client.post(
+        "/api/v1/chat/messages",
+        json={"client_message_id": str(uuid4()), "text": "show more", "cursor": cursor},
+    )
+    assert expired.status_code == 200
+    assert expired.json()["elements"] == []
+    assert "expired" in expired.json()["assistant_message"]["text"]
+
+    monkeypatch.setattr("app.services.chat.time", lambda: 2_000)
+    fresh = await client.post(
+        "/api/v1/chat/messages",
+        json={"client_message_id": str(uuid4()), "text": "Search products"},
+    )
+    fresh_cursor = fresh.json()["elements"][0]["result_set"]["next_cursor"]
+    assert fresh_cursor is not None
+    cross_session_text, cross_session_elements, _ = await ChatService(
+        session, get_settings()
+    )._page_from_cursor(
+        guest=GuestContext(
+            guest_session_id=uuid4(), conversation_id=uuid4(), expires_at=datetime.now(UTC)
+        ),
+        cursor=fresh_cursor,
+    )
+
+    assert cross_session_elements == ()
+    assert "invalid" in cross_session_text
 
 
 @pytest.mark.asyncio
