@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
@@ -26,7 +27,7 @@ from app.models.quotation import OutboxJob, QuoteDraft, QuoteDraftLine, QuoteSub
 from app.schemas.chat import ChatTurnRequest
 from app.services.chat import ChatService
 from app.services.conversations import ConversationService
-from app.services.sessions import SessionService
+from app.services.sessions import GuestContext, SessionService
 
 
 @pytest_asyncio.fixture
@@ -80,6 +81,7 @@ async def test_chat_persists_search_turn_replays_client_id_and_keeps_inventory_p
     assert first.status_code == replay.status_code == 200
     assert replay.json() == first.json()
     assert first.json()["elements"][0]["kind"] == "product_results"
+    assert first.json()["elements"][0]["result_context"] == "search"
     assert len(first.json()["elements"][0]["result_set"]["products"]) <= 5
     assert "quantity_on_hand" not in first.text
     assert [message["ordinal"] for message in history.json()["messages"]] == [0, 1, 2]
@@ -181,6 +183,10 @@ async def test_chat_paginates_results_with_a_session_scoped_signed_cursor(
         "/api/v1/chat/messages",
         json={"client_message_id": str(uuid4()), "text": "show more", "cursor": f"{cursor}x"},
     )
+    malformed = await client.post(
+        "/api/v1/chat/messages",
+        json={"client_message_id": str(uuid4()), "text": "show more", "cursor": "not-a-cursor"},
+    )
 
     first_skus = {
         product["sku"] for product in first.json()["elements"][0]["result_set"]["products"]
@@ -191,6 +197,50 @@ async def test_chat_paginates_results_with_a_session_scoped_signed_cursor(
     assert second.status_code == 200
     assert len(second_skus) <= 5 and first_skus.isdisjoint(second_skus)
     assert invalid.status_code == 200 and invalid.json()["elements"] == []
+    assert malformed.status_code == 200 and malformed.json()["elements"] == []
+
+
+@pytest.mark.asyncio
+async def test_chat_rejects_expired_and_cross_session_result_cursors(
+    chat_client: tuple[httpx.AsyncClient, AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, session = chat_client
+    monkeypatch.setattr("app.services.chat.time", lambda: 1_000)
+    assert (await client.post("/api/v1/sessions")).status_code == 201
+    first = await client.post(
+        "/api/v1/chat/messages",
+        json={"client_message_id": str(uuid4()), "text": "Search products"},
+    )
+    cursor = first.json()["elements"][0]["result_set"]["next_cursor"]
+    assert cursor is not None
+
+    monkeypatch.setattr("app.services.chat.time", lambda: 1_301)
+    expired = await client.post(
+        "/api/v1/chat/messages",
+        json={"client_message_id": str(uuid4()), "text": "show more", "cursor": cursor},
+    )
+    assert expired.status_code == 200
+    assert expired.json()["elements"] == []
+    assert "expired" in expired.json()["assistant_message"]["text"]
+
+    monkeypatch.setattr("app.services.chat.time", lambda: 2_000)
+    fresh = await client.post(
+        "/api/v1/chat/messages",
+        json={"client_message_id": str(uuid4()), "text": "Search products"},
+    )
+    fresh_cursor = fresh.json()["elements"][0]["result_set"]["next_cursor"]
+    assert fresh_cursor is not None
+    cross_session_text, cross_session_elements, _ = await ChatService(
+        session, get_settings()
+    )._page_from_cursor(
+        guest=GuestContext(
+            guest_session_id=uuid4(), conversation_id=uuid4(), expires_at=datetime.now(UTC)
+        ),
+        cursor=fresh_cursor,
+    )
+
+    assert cross_session_elements == ()
+    assert "invalid" in cross_session_text
 
 
 @pytest.mark.asyncio
@@ -230,6 +280,10 @@ async def test_chat_returns_inventory_alternatives_and_safe_guidance(
         == fallback.status_code
         == 200
     )
+    alternative_results = alternatives.json()["elements"][0]
+    assert alternative_results["kind"] == "product_results"
+    assert alternative_results["result_context"] == "alternatives"
+    assert len(alternative_results["result_set"]["products"]) <= 3
     assert support.json()["elements"][0]["kind"] == "support_inquiry_form"
     assert company.json()["elements"] == [] and fallback.json()["elements"] == []
     assert await session.scalar(select(func.count()).select_from(QuoteSubmission)) == 0
