@@ -30,12 +30,17 @@ export function useDraftQuote(conversationId: string) {
   const queryClient = useQueryClient();
   const key = queryKeys.draftQuote(conversationId);
   const [retryOperation, setRetryOperation] = useState<DraftOperation | null>(null);
+  const [isReconciling, setReconciling] = useState(false);
+  const [canRetryOperation, setCanRetryOperation] = useState(false);
   const draftQuery = useQuery({
     queryKey: key,
     queryFn: ({ signal }) => getDraftQuote(signal),
   });
   const refreshDraft = useCallback(async () => {
-    await queryClient.invalidateQueries({ queryKey: key });
+    return queryClient.fetchQuery({
+      queryKey: key,
+      queryFn: () => getDraftQuote(),
+    });
   }, [key, queryClient]);
   const mutation = useMutation({
     mutationFn: async (operation: DraftOperation): Promise<DraftQuotePublic> => {
@@ -50,20 +55,47 @@ export function useDraftQuote(conversationId: string) {
     },
     onSuccess: async (draft) => {
       setRetryOperation(null);
+      setCanRetryOperation(false);
       queryClient.setQueryData(key, { draft });
       await refreshDraft();
     },
-    onError: (error, operation) => {
+    onError: async (error, operation) => {
       if (error instanceof ApiClientError && error.status === 409) {
-        void refreshDraft();
+        setReconciling(true);
+        try {
+          await refreshDraft();
+        } finally {
+          setReconciling(false);
+        }
+        setRetryOperation(null);
+        setCanRetryOperation(false);
+        return;
       }
-      setRetryOperation(isDefiniteFailure(error) ? null : operation);
+      if (isDefiniteFailure(error)) {
+        setRetryOperation(null);
+        setCanRetryOperation(false);
+        return;
+      }
+
+      // A network failure might have committed. Refresh authoritative state before offering the
+      // same idempotent operation for retry.
+      setRetryOperation(operation);
+      setCanRetryOperation(false);
+      setReconciling(true);
+      try {
+        await refreshDraft();
+        setCanRetryOperation(true);
+      } catch {
+        // Keep the stable operation id, but do not enable a retry until reconciliation succeeds.
+      } finally {
+        setReconciling(false);
+      }
     },
   });
   const expectedVersion = draftQuery.data?.draft?.version ?? 0;
   const addLine = useCallback(
     (sku: string, quantity: number) => {
-      if (draftQuery.isPending || !draftQuery.data) return;
+      if (draftQuery.isPending || !draftQuery.data || isReconciling) return;
       mutation.mutate({
         kind: "add",
         request: {
@@ -74,10 +106,11 @@ export function useDraftQuote(conversationId: string) {
         },
       });
     },
-    [draftQuery.data, draftQuery.isPending, expectedVersion, mutation],
+    [draftQuery.data, draftQuery.isPending, expectedVersion, isReconciling, mutation],
   );
   const updateLine = useCallback(
     (lineId: string, quantity: number) => {
+      if (!draftQuery.data || isReconciling) return;
       mutation.mutate({
         kind: "update",
         lineId,
@@ -89,28 +122,31 @@ export function useDraftQuote(conversationId: string) {
         },
       });
     },
-    [expectedVersion, mutation],
+    [draftQuery.data, expectedVersion, isReconciling, mutation],
   );
   const removeLine = useCallback(
     (lineId: string) => {
+      if (!draftQuery.data || isReconciling) return;
       mutation.mutate({
         kind: "remove",
         lineId,
         request: { expected_version: expectedVersion, operation_id: crypto.randomUUID() },
       });
     },
-    [expectedVersion, mutation],
+    [draftQuery.data, expectedVersion, isReconciling, mutation],
   );
   const retryLastOperation = useCallback(() => {
-    if (retryOperation) mutation.mutate(retryOperation);
-  }, [mutation, retryOperation]);
+    if (retryOperation && canRetryOperation && !isReconciling) mutation.mutate(retryOperation);
+  }, [canRetryOperation, isReconciling, mutation, retryOperation]);
 
   return {
     addLine,
     draft: draftQuery.data?.draft ?? null,
     draftQuery,
     error: mutation.error,
-    isPending: draftQuery.isPending || mutation.isPending,
+    canRetryOperation,
+    isPending: draftQuery.isPending || mutation.isPending || isReconciling,
+    isReconciling,
     refreshDraft,
     removeLine,
     retryLastOperation,

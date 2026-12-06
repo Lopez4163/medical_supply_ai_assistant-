@@ -16,6 +16,7 @@ type ProductResultsProps = {
   onShowMore: (cursor: string) => void;
   onAddToQuote?: (sku: string, quantity: number) => void;
   isAddingToQuote?: boolean;
+  addToQuoteError?: string | null;
 };
 
 function productGroups(products: ProductCardPublic[]): ProductCardPublic[][] {
@@ -70,6 +71,7 @@ export function ProductResults({
   nextCursor,
   onShowMore,
   onAddToQuote,
+  addToQuoteError,
   isAddingToQuote = false,
 }: ProductResultsProps) {
   const availableProducts = products.slice(0, resultContext === "alternatives" ? 3 : 5);
@@ -86,6 +88,11 @@ export function ProductResults({
 
   return (
     <section aria-label="Product results" className="space-y-3">
+      {addToQuoteError ? (
+        <p className="text-sm text-red-800" role="alert">
+          {addToQuoteError}
+        </p>
+      ) : null}
       {groups.map((variants) => (
         <section key={variants[0].product_id}>
           {variants.length > 1 ? (

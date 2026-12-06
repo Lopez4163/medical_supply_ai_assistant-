@@ -89,6 +89,30 @@ describe("SupportInquiry", () => {
     });
   });
 
+  it("does not validate hidden fresh-contact fields when same-session reuse is selected", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response(reviewResponse()));
+    vi.stubGlobal("fetch", fetchMock);
+    renderInquiry();
+    startForm();
+    fireEvent.click(screen.getByLabelText("I want to create a synthetic support inquiry."));
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "not-an-email" } });
+    fireEvent.click(
+      screen.getByLabelText(
+        "Reuse contact details previously submitted in this same guest session.",
+      ),
+    );
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Delivery question" } });
+    fireEvent.change(screen.getByLabelText("Summary"), {
+      target: { value: "Please review delivery options." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review inquiry" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Review support inquiry" }),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("cancels without requesting or submitting an inquiry", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -149,6 +173,9 @@ describe("SupportInquiry", () => {
     fireEvent.click(screen.getByLabelText("I confirm this synthetic support inquiry."));
     fireEvent.click(screen.getByRole("button", { name: "Confirm support inquiry" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("could not confirm");
+    expect(screen.getByRole("button", { name: "Edit inquiry" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Retry inquiry safely" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check inquiry status" }));
 
     expect(await screen.findByText("Reference: S-20261120-002")).toBeInTheDocument();
@@ -198,6 +225,7 @@ describe("SupportInquiry", () => {
     await screen.findByRole("button", { name: "Check inquiry status" });
     fireEvent.click(screen.getByRole("button", { name: "Check inquiry status" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("not been confirmed");
+    expect(screen.getByRole("button", { name: "Edit inquiry" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Retry inquiry safely" }));
 
     expect(await screen.findByText("Reference: S-20261120-003")).toBeInTheDocument();
@@ -228,5 +256,31 @@ describe("SupportInquiry", () => {
 
     expect(screen.getByRole("button", { name: "Start support inquiry" })).toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  });
+
+  it("ignores a review response that resolves after cancellation", async () => {
+    let resolveReview: ((value: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveReview = resolve;
+          }),
+      ),
+    );
+    renderInquiry();
+    startForm();
+    fillInquiry();
+    fireEvent.click(screen.getByRole("button", { name: "Review inquiry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    resolveReview?.(response(reviewResponse()));
+
+    expect(
+      await screen.findByRole("button", { name: "Start support inquiry" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Review support inquiry" }),
+    ).not.toBeInTheDocument();
   });
 });

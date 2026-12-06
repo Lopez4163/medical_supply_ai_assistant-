@@ -1,6 +1,7 @@
 import type { ConversationMessagePublic } from "@/lib/api/client";
 
 import { ProductResults } from "@/features/products/product-results";
+import { ApiClientError } from "@/lib/api/client";
 import type { DraftQuoteController } from "@/features/quotation/use-draft-quote";
 import { SupportInquiry } from "@/features/support/support-inquiry";
 
@@ -10,6 +11,14 @@ type StructuredElementsProps = {
   onShowMore: (cursor: string) => void;
   quotationController?: DraftQuoteController;
 };
+
+function addToQuoteError(error: unknown): string | null {
+  if (!error) return null;
+  if (error instanceof ApiClientError && error.status === 409) {
+    return "The quotation changed. It has been refreshed before another update.";
+  }
+  return "The item could not be added to the quotation. No change has been assumed.";
+}
 
 export function StructuredElements({
   conversationId,
@@ -36,9 +45,16 @@ export function StructuredElements({
                   isAddingToQuote={
                     quotationController?.isPending ||
                     quotationController?.draftQuery.isPending ||
+                    Boolean(quotationController?.draftQuery.error) ||
+                    !quotationController?.draftQuery.data ||
                     false
                   }
                   onAddToQuote={quotationController?.addLine}
+                  addToQuoteError={
+                    quotationController?.draftQuery.error
+                      ? "Your quotation could not be restored. Try again before adding an item."
+                      : addToQuoteError(quotationController?.error)
+                  }
                   resultContext={element.result_context ?? "search"}
                 />
               </div>

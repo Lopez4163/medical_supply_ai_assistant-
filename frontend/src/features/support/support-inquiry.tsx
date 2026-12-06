@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 
@@ -18,26 +18,40 @@ import {
 const supportSchema = z
   .object({
     conversation_context: z.string().trim().max(2000),
-    email: z.string().trim().email("Enter a valid email address").or(z.literal("")),
-    first_name: z.string().trim().max(80),
-    last_name: z.string().trim().max(80),
+    email: z.string(),
+    first_name: z.string(),
+    last_name: z.string(),
     opt_in: z.boolean().refine((value) => value, {
       error: "Choose to create a synthetic support inquiry",
     }),
-    phone: z.string().trim().max(40).or(z.literal("")),
+    phone: z.string(),
     reuse_contact: z.boolean(),
     subject: z.string().trim().min(1, "Enter a subject").max(200),
     summary: z.string().trim().min(1, "Enter a short summary").max(2000),
   })
   .superRefine((value, context) => {
     if (value.reuse_contact) return;
-    if (!value.first_name) {
+    const firstName = value.first_name.trim();
+    const lastName = value.last_name.trim();
+    const email = value.email.trim();
+    const phone = value.phone.trim();
+    if (!firstName) {
       context.addIssue({ code: "custom", message: "Enter your first name", path: ["first_name"] });
+    } else if (firstName.length > 80) {
+      context.addIssue({ code: "custom", message: "First name is too long", path: ["first_name"] });
     }
-    if (!value.last_name) {
+    if (!lastName) {
       context.addIssue({ code: "custom", message: "Enter your last name", path: ["last_name"] });
+    } else if (lastName.length > 80) {
+      context.addIssue({ code: "custom", message: "Last name is too long", path: ["last_name"] });
     }
-    if (!value.email && !value.phone) {
+    if (email && !z.string().email().safeParse(email).success) {
+      context.addIssue({ code: "custom", message: "Enter a valid email address", path: ["email"] });
+    }
+    if (phone.length > 40) {
+      context.addIssue({ code: "custom", message: "Phone number is too long", path: ["phone"] });
+    }
+    if (!email && !phone) {
       context.addIssue({
         code: "custom",
         message: "Provide an email address or phone number",
@@ -85,7 +99,9 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
   const [isSubmitting, setSubmitting] = useState(false);
   const [isReconciling, setReconciling] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  const [canRetrySubmission, setCanRetrySubmission] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const reviewRequestId = useRef(0);
   const form = useForm<SupportFormValues>({
     defaultValues: {
       conversation_context: "",
@@ -103,15 +119,19 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
   const reuseContact = useWatch({ control: form.control, name: "reuse_contact" });
 
   function cancel() {
+    reviewRequestId.current += 1;
     setStage("intro");
     setReview(null);
     setConfirmed(false);
     setOperationId(null);
     setUncertain(false);
+    setCanRetrySubmission(false);
     setError(null);
   }
 
-  async function requestReview(values: SupportFormValues) {
+  const requestReview = useCallback(async (values: SupportFormValues) => {
+    const requestId = reviewRequestId.current + 1;
+    reviewRequestId.current = requestId;
     setError(null);
     setReviewing(true);
     const request: SupportReviewRequest = {
@@ -130,17 +150,21 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
       summary: values.summary,
     };
     try {
-      setReview({ request, response: await reviewSupport(request) });
+      const response = await reviewSupport(request);
+      if (reviewRequestId.current !== requestId) return;
+      setReview({ request, response });
       setConfirmed(false);
       setOperationId(null);
       setUncertain(false);
+      setCanRetrySubmission(false);
       setStage("review");
     } catch (reviewError) {
+      if (reviewRequestId.current !== requestId) return;
       setError(errorMessage(reviewError));
     } finally {
-      setReviewing(false);
+      if (reviewRequestId.current === requestId) setReviewing(false);
     }
-  }
+  }, []);
 
   async function submit() {
     if (!review || !confirmed) return;
@@ -167,6 +191,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
         setError(errorMessage(submissionError));
       } else {
         setUncertain(true);
+        setCanRetrySubmission(false);
         setError(errorMessage(submissionError));
       }
     } finally {
@@ -182,9 +207,11 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
       const result = await reconcileSupport(operationId);
       setSubmission(result);
       setUncertain(false);
+      setCanRetrySubmission(false);
       setStage("success");
     } catch (reconcileError) {
       if (reconcileError instanceof ApiClientError && reconcileError.status === 404) {
+        setCanRetrySubmission(true);
         setError(
           "The inquiry has not been confirmed yet. You may retry safely with the same confirmation.",
         );
@@ -216,6 +243,8 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
   }
 
   if (stage === "review" && review) {
+    const reconciliationRequired = uncertain && !canRetrySubmission;
+    const controlsLocked = isSubmitting || isReconciling || reconciliationRequired;
     return (
       <section
         aria-label="Review support inquiry"
@@ -241,7 +270,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
         <div className="mt-3 flex flex-wrap gap-3">
           <button
             className="rounded bg-sky-700 px-3 py-2 text-sm font-medium text-white disabled:bg-slate-300"
-            disabled={!confirmed || isSubmitting || isReconciling}
+            disabled={!confirmed || controlsLocked || uncertain}
             onClick={() => void submit()}
             type="button"
           >
@@ -249,12 +278,13 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
           </button>
           <button
             className="rounded border border-slate-300 px-3 py-2 text-sm"
-            disabled={isSubmitting || isReconciling}
+            disabled={controlsLocked}
             onClick={() => {
               setStage("form");
               setConfirmed(false);
               setOperationId(null);
               setUncertain(false);
+              setCanRetrySubmission(false);
             }}
             type="button"
           >
@@ -262,7 +292,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
           </button>
           <button
             className="rounded border border-slate-300 px-3 py-2 text-sm"
-            disabled={isSubmitting || isReconciling}
+            disabled={controlsLocked}
             onClick={cancel}
             type="button"
           >
@@ -279,14 +309,16 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
             >
               {isReconciling ? "Checking inquiry…" : "Check inquiry status"}
             </button>
-            <button
-              className="ml-3 underline"
-              disabled={isSubmitting || isReconciling}
-              onClick={() => void submit()}
-              type="button"
-            >
-              Retry inquiry safely
-            </button>
+            {canRetrySubmission ? (
+              <button
+                className="ml-3 underline"
+                disabled={isSubmitting || isReconciling}
+                onClick={() => void submit()}
+                type="button"
+              >
+                Retry inquiry safely
+              </button>
+            ) : null}
           </div>
         ) : null}
       </section>
@@ -298,7 +330,9 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
       <form
         aria-label="Support inquiry form"
         className="space-y-3"
-        onSubmit={form.handleSubmit(requestReview)}
+        onSubmit={(event) => {
+          void form.handleSubmit((values) => requestReview(values))(event);
+        }}
       >
         <h3 className="font-medium text-slate-900">{title}</h3>
         <p className="text-sm text-slate-700">{description}</p>
@@ -324,6 +358,9 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
             <label className="block text-sm">
               First name
               <input
+                aria-describedby={
+                  form.formState.errors.first_name ? "support-first-name-error" : undefined
+                }
                 className="mt-1 block w-full rounded border p-2"
                 {...form.register("first_name")}
               />
@@ -331,6 +368,9 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
             <label className="block text-sm">
               Last name
               <input
+                aria-describedby={
+                  form.formState.errors.last_name ? "support-last-name-error" : undefined
+                }
                 className="mt-1 block w-full rounded border p-2"
                 {...form.register("last_name")}
               />
@@ -338,6 +378,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
             <label className="block text-sm">
               Email
               <input
+                aria-describedby={form.formState.errors.email ? "support-email-error" : undefined}
                 className="mt-1 block w-full rounded border p-2"
                 type="email"
                 {...form.register("email")}
@@ -346,6 +387,7 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
             <label className="block text-sm">
               Phone
               <input
+                aria-describedby={form.formState.errors.phone ? "support-phone-error" : undefined}
                 className="mt-1 block w-full rounded border p-2"
                 type="tel"
                 {...form.register("phone")}
@@ -354,50 +396,68 @@ export function SupportInquiry({ description, title }: SupportInquiryProps) {
           </>
         )}
         {form.formState.errors.first_name ? (
-          <p className="text-sm text-red-800" role="alert">
+          <p id="support-first-name-error" className="text-sm text-red-800" role="alert">
             {form.formState.errors.first_name.message}
           </p>
         ) : null}
         {form.formState.errors.last_name ? (
-          <p className="text-sm text-red-800" role="alert">
+          <p id="support-last-name-error" className="text-sm text-red-800" role="alert">
             {form.formState.errors.last_name.message}
           </p>
         ) : null}
         {form.formState.errors.email ? (
-          <p className="text-sm text-red-800" role="alert">
+          <p id="support-email-error" className="text-sm text-red-800" role="alert">
             {form.formState.errors.email.message}
+          </p>
+        ) : null}
+        {form.formState.errors.phone ? (
+          <p id="support-phone-error" className="text-sm text-red-800" role="alert">
+            {form.formState.errors.phone.message}
           </p>
         ) : null}
         <label className="block text-sm">
           Subject
-          <input className="mt-1 block w-full rounded border p-2" {...form.register("subject")} />
+          <input
+            aria-describedby={form.formState.errors.subject ? "support-subject-error" : undefined}
+            className="mt-1 block w-full rounded border p-2"
+            {...form.register("subject")}
+          />
         </label>
         {form.formState.errors.subject ? (
-          <p className="text-sm text-red-800" role="alert">
+          <p id="support-subject-error" className="text-sm text-red-800" role="alert">
             {form.formState.errors.subject.message}
           </p>
         ) : null}
         <label className="block text-sm">
           Summary
           <textarea
+            aria-describedby={form.formState.errors.summary ? "support-summary-error" : undefined}
             className="mt-1 block w-full rounded border p-2"
             rows={3}
             {...form.register("summary")}
           />
         </label>
         {form.formState.errors.summary ? (
-          <p className="text-sm text-red-800" role="alert">
+          <p id="support-summary-error" className="text-sm text-red-800" role="alert">
             {form.formState.errors.summary.message}
           </p>
         ) : null}
         <label className="block text-sm">
           Optional conversation context
           <textarea
+            aria-describedby={
+              form.formState.errors.conversation_context ? "support-context-error" : undefined
+            }
             className="mt-1 block w-full rounded border p-2"
             rows={2}
             {...form.register("conversation_context")}
           />
         </label>
+        {form.formState.errors.conversation_context ? (
+          <p id="support-context-error" className="text-sm text-red-800" role="alert">
+            {form.formState.errors.conversation_context.message}
+          </p>
+        ) : null}
         {error ? (
           <p className="text-sm text-red-800" role="alert">
             {error}

@@ -165,6 +165,11 @@ describe("QuotationReview", () => {
     fireEvent.click(screen.getByLabelText("I confirm this synthetic quotation inquiry."));
     fireEvent.click(screen.getByRole("button", { name: "Confirm quotation inquiry" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("could not confirm");
+    expect(screen.getByRole("button", { name: "Edit review" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Retry submission safely" }),
+    ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check submission status" }));
 
     expect(await screen.findByText("Reference: Q-20261120-002")).toBeInTheDocument();
@@ -193,6 +198,7 @@ describe("QuotationReview", () => {
     await screen.findByRole("button", { name: "Check submission status" });
     fireEvent.click(screen.getByRole("button", { name: "Check submission status" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("not been confirmed");
+    expect(screen.getByRole("button", { name: "Edit review" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Retry submission safely" }));
 
     expect(await screen.findByText("Reference: Q-20261120-003")).toBeInTheDocument();

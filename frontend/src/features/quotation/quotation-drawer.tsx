@@ -21,8 +21,14 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
   const [isOpen, setOpen] = useState(false);
   const [view, setView] = useState<"draft" | "review">("draft");
   const [reviewDraft, setReviewDraft] = useState<DraftQuotePublic | null>(null);
-  const [quantity, setQuantity] = useState<Record<string, string>>({});
-  const [quantityError, setQuantityError] = useState<Record<string, string>>({});
+  const [quantityState, setQuantityState] = useState<{
+    draftVersion: number | null;
+    values: Record<string, string>;
+  }>({ draftVersion: null, values: {} });
+  const [quantityErrorState, setQuantityErrorState] = useState<{
+    draftVersion: number | null;
+    values: Record<string, string>;
+  }>({ draftVersion: null, values: {} });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const draft = controller.draft;
@@ -30,6 +36,12 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
   useEffect(() => {
     if (isOpen) closeRef.current?.focus();
   }, [isOpen]);
+
+  // Server acknowledgement changes the draft version. Do not let an old local input mask it.
+  const draftVersion = draft?.version ?? null;
+  const quantity = quantityState.draftVersion === draftVersion ? quantityState.values : {};
+  const quantityError =
+    quantityErrorState.draftVersion === draftVersion ? quantityErrorState.values : {};
 
   function closeDrawer() {
     setOpen(false);
@@ -39,10 +51,13 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
   function updateLine(lineId: string, value: string) {
     const nextQuantity = Number(value);
     if (!Number.isInteger(nextQuantity) || nextQuantity <= 0) {
-      setQuantityError({ ...quantityError, [lineId]: "Enter a positive whole quantity." });
+      setQuantityErrorState({
+        draftVersion,
+        values: { ...quantityError, [lineId]: "Enter a positive whole quantity." },
+      });
       return;
     }
-    setQuantityError({ ...quantityError, [lineId]: "" });
+    setQuantityErrorState({ draftVersion, values: { ...quantityError, [lineId]: "" } });
     controller.updateLine(lineId, nextQuantity);
   }
 
@@ -119,7 +134,10 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
                     className="ml-2 w-20 rounded border p-1"
                     min="1"
                     onChange={(event) =>
-                      setQuantity({ ...quantity, [line.id]: event.target.value })
+                      setQuantityState({
+                        draftVersion,
+                        values: { ...quantity, [line.id]: event.target.value },
+                      })
                     }
                     type="number"
                     value={quantity[line.id] ?? String(line.requested_quantity)}
@@ -179,6 +197,7 @@ export function QuotationDrawer({ controller }: QuotationDrawerProps) {
               setView("draft");
             }}
             onSubmitted={controller.refreshDraft}
+            onVersionConflict={controller.refreshDraft}
           />
         ) : null}
         {controller.error ? (

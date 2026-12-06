@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import type { ProductCardPublic } from "@/lib/api/client";
 
@@ -39,6 +39,8 @@ export function ProductCard({
   const [imageUnavailable, setImageUnavailable] = useState(false);
   const [quantity, setQuantity] = useState("");
   const [quantityError, setQuantityError] = useState<string | null>(null);
+  const quantityId = useId();
+  const quantityErrorId = useId();
 
   function addToQuote() {
     const parsedQuantity = Number(quantity);
@@ -107,17 +109,14 @@ export function ProductCard({
       </button>
       {onAddToQuote ? (
         <div className="mt-3 border-t border-slate-100 pt-3">
-          <label
-            className="block text-sm font-medium text-slate-800"
-            htmlFor={`quantity-${product.sku}`}
-          >
+          <label className="block text-sm font-medium text-slate-800" htmlFor={quantityId}>
             Quantity for {product.sku}
           </label>
           <div className="mt-1 flex gap-2">
             <input
-              aria-describedby={quantityError ? `quantity-error-${product.sku}` : undefined}
+              aria-describedby={quantityError ? quantityErrorId : undefined}
               className="w-24 rounded-md border border-slate-300 p-2"
-              id={`quantity-${product.sku}`}
+              id={quantityId}
               inputMode="numeric"
               min="1"
               onChange={(event) => setQuantity(event.target.value)}
@@ -137,11 +136,7 @@ export function ProductCard({
             <p className="mt-1 text-xs text-slate-600">Select this SKU to add it.</p>
           ) : null}
           {quantityError ? (
-            <p
-              className="mt-1 text-sm text-red-800"
-              id={`quantity-error-${product.sku}`}
-              role="alert"
-            >
+            <p className="mt-1 text-sm text-red-800" id={quantityErrorId} role="alert">
               {quantityError}
             </p>
           ) : null}

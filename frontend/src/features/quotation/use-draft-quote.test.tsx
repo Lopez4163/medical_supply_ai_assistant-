@@ -68,7 +68,11 @@ function DraftHarness({
         Remove
       </button>
       {quote.retryOperation ? (
-        <button onClick={quote.retryLastOperation} type="button">
+        <button
+          disabled={!quote.canRetryOperation}
+          onClick={quote.retryLastOperation}
+          type="button"
+        >
           Retry
         </button>
       ) : null}
@@ -155,10 +159,15 @@ describe("useDraftQuote", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Add" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(await screen.findByRole("alert")).toBeInTheDocument();
-    const first = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    const postCalls = () =>
+      fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === "POST",
+      );
+    const first = JSON.parse(String(postCalls()[0]?.[1]?.body));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText("version:1");
-    const retry = JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body));
+    const retry = JSON.parse(String(postCalls()[1]?.[1]?.body));
 
     expect(retry.operation_id).toBe(first.operation_id);
   });

@@ -52,7 +52,8 @@ type ReviewState = {
 type QuotationReviewProps = {
   draft: DraftQuotePublic;
   onCancel: () => void;
-  onSubmitted: () => Promise<void>;
+  onSubmitted: () => Promise<unknown>;
+  onVersionConflict?: () => Promise<unknown>;
 };
 
 function isDefiniteFailure(error: unknown): boolean {
@@ -92,7 +93,12 @@ function ReviewLines({ draft }: { draft: DraftQuotePublic }) {
   );
 }
 
-export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationReviewProps) {
+export function QuotationReview({
+  draft,
+  onCancel,
+  onSubmitted,
+  onVersionConflict,
+}: QuotationReviewProps) {
   const form = useForm<ReviewFormValues>({
     defaultValues: {
       delivery_city: "",
@@ -114,6 +120,7 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
   const [isReconciling, setReconciling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  const [canRetrySubmission, setCanRetrySubmission] = useState(false);
 
   const staleReview = Boolean(review && review.response.draft.version !== draft.version);
   const displayedError = staleReview
@@ -139,7 +146,15 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
       setConfirmed(false);
       setOperationId(null);
       setUncertain(false);
+      setCanRetrySubmission(false);
     } catch (requestError) {
+      if (requestError instanceof ApiClientError && requestError.status === 409) {
+        try {
+          await onVersionConflict?.();
+        } catch {
+          // The review failure remains safe even if the best-effort draft refresh also fails.
+        }
+      }
       setError(errorMessage(requestError));
     } finally {
       setReviewing(false);
@@ -164,6 +179,11 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
     } catch (submissionError) {
       if (isDefiniteFailure(submissionError)) {
         if (submissionError instanceof ApiClientError && submissionError.status === 409) {
+          try {
+            await onVersionConflict?.();
+          } catch {
+            // The invalid confirmation is still not replayed when refresh is unavailable.
+          }
           setReview(null);
           setConfirmed(false);
           setOperationId(null);
@@ -171,6 +191,7 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
         setError(errorMessage(submissionError));
       } else {
         setUncertain(true);
+        setCanRetrySubmission(false);
         setError(errorMessage(submissionError));
       }
     } finally {
@@ -186,9 +207,11 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
       const result = await reconcileQuote(operationId);
       setSubmission(result);
       setUncertain(false);
+      setCanRetrySubmission(false);
       await onSubmitted();
     } catch (reconcileError) {
       if (reconcileError instanceof ApiClientError && reconcileError.status === 404) {
+        setCanRetrySubmission(true);
         setError(
           "The submission has not been confirmed yet. You may retry safely with the same confirmation.",
         );
@@ -221,6 +244,8 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
   }
 
   if (review && !staleReview) {
+    const reconciliationRequired = uncertain && !canRetrySubmission;
+    const controlsLocked = isSubmitting || isReconciling || reconciliationRequired;
     return (
       <section aria-label="Review quotation" className="mt-4">
         <h2 className="text-lg font-semibold">Review quotation</h2>
@@ -253,7 +278,7 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
         <div className="mt-4 flex flex-wrap gap-3">
           <button
             className="rounded bg-sky-700 px-3 py-2 text-sm font-medium text-white disabled:bg-slate-300"
-            disabled={!confirmed || isSubmitting || isReconciling}
+            disabled={!confirmed || controlsLocked || uncertain}
             onClick={() => void submit()}
             type="button"
           >
@@ -261,12 +286,13 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
           </button>
           <button
             className="rounded border border-slate-300 px-3 py-2 text-sm"
-            disabled={isSubmitting || isReconciling}
+            disabled={controlsLocked}
             onClick={() => {
               setReview(null);
               setConfirmed(false);
               setOperationId(null);
               setUncertain(false);
+              setCanRetrySubmission(false);
             }}
             type="button"
           >
@@ -274,7 +300,7 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
           </button>
           <button
             className="rounded border border-slate-300 px-3 py-2 text-sm"
-            disabled={isSubmitting || isReconciling}
+            disabled={controlsLocked}
             onClick={onCancel}
             type="button"
           >
@@ -291,14 +317,16 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
             >
               {isReconciling ? "Checking submission…" : "Check submission status"}
             </button>
-            <button
-              className="ml-3 underline"
-              disabled={isReconciling || isSubmitting}
-              onClick={() => void submit()}
-              type="button"
-            >
-              Retry submission safely
-            </button>
+            {canRetrySubmission ? (
+              <button
+                className="ml-3 underline"
+                disabled={isReconciling || isSubmitting}
+                onClick={() => void submit()}
+                type="button"
+              >
+                Retry submission safely
+              </button>
+            ) : null}
           </div>
         ) : null}
       </section>
@@ -344,6 +372,7 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
       <label className="block text-sm">
         Email
         <input
+          aria-describedby={form.formState.errors.email ? "email-error" : undefined}
           className="mt-1 block w-full rounded border p-2"
           type="email"
           {...form.register("email")}
@@ -352,14 +381,20 @@ export function QuotationReview({ draft, onCancel, onSubmitted }: QuotationRevie
       <label className="block text-sm">
         Phone
         <input
+          aria-describedby={form.formState.errors.phone ? "phone-error" : undefined}
           className="mt-1 block w-full rounded border p-2"
           type="tel"
           {...form.register("phone")}
         />
       </label>
       {form.formState.errors.email ? (
-        <p role="alert" className="text-sm text-red-800">
+        <p id="email-error" role="alert" className="text-sm text-red-800">
           {form.formState.errors.email.message}
+        </p>
+      ) : null}
+      {form.formState.errors.phone ? (
+        <p id="phone-error" role="alert" className="text-sm text-red-800">
+          {form.formState.errors.phone.message}
         </p>
       ) : null}
       <fieldset>
