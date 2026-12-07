@@ -6,7 +6,17 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -53,5 +63,40 @@ class AiUsageRecord(Base):
     outcome: Mapped[str] = mapped_column(String(32), nullable=False)
     error_class: Mapped[str | None] = mapped_column(String(64))
     recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), server_default=func.now()
+    )
+
+
+class AgentOperationMapping(Base):
+    """Server-owned stable operation identity for one accepted agent tool action."""
+
+    __tablename__ = "agent_operation_mappings"
+    __table_args__ = (
+        UniqueConstraint(
+            "conversation_id",
+            "client_message_id",
+            "tool_name",
+            "action_ordinal",
+            name="uq_agent_operation_mapping_action",
+        ),
+        UniqueConstraint("operation_id", name="uq_agent_operation_mapping_operation"),
+        CheckConstraint("action_ordinal >= 0", name="ck_agent_operation_mapping_ordinal"),
+        Index("ix_agent_operation_mappings_guest_session_id", "guest_session_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    guest_session_id: Mapped[UUID] = mapped_column(
+        ForeignKey("guest_sessions.id", ondelete="RESTRICT"), nullable=False
+    )
+    conversation_id: Mapped[UUID] = mapped_column(
+        ForeignKey("conversations.id", ondelete="RESTRICT"), nullable=False
+    )
+    client_message_id: Mapped[UUID] = mapped_column(nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    action_ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    operation_id: Mapped[UUID] = mapped_column(nullable=False)
+    payload_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    expected_version: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), server_default=func.now()
     )
