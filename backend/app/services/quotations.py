@@ -314,10 +314,48 @@ class QuotationService:
         expected_version: int,
         operation_id: UUID,
     ) -> QuoteSubmissionPublic:
-        self._last_submission_was_replay = False
-        fingerprint = self._fingerprint(
-            "submit_quote", {"review_token": review_token, "expected_version": expected_version}
+        return await self._submit_draft_with_review(
+            guest=guest,
+            expected_version=expected_version,
+            operation_id=operation_id,
+            fingerprint=self._fingerprint(
+                "submit_quote", {"review_token": review_token, "expected_version": expected_version}
+            ),
+            review_token_hash=hashlib.sha256(review_token.encode()).hexdigest(),
         )
+
+    async def submit_draft_by_review_id(
+        self,
+        *,
+        guest: GuestContext,
+        review_id: UUID,
+        expected_version: int,
+        operation_id: UUID,
+    ) -> QuoteSubmissionPublic:
+        """Submit through a server-held review record, never a model-visible token."""
+        return await self._submit_draft_with_review(
+            guest=guest,
+            expected_version=expected_version,
+            operation_id=operation_id,
+            fingerprint=self._fingerprint(
+                "submit_quote", {"review_id": str(review_id), "expected_version": expected_version}
+            ),
+            review_id=review_id,
+        )
+
+    async def _submit_draft_with_review(
+        self,
+        *,
+        guest: GuestContext,
+        expected_version: int,
+        operation_id: UUID,
+        fingerprint: str,
+        review_id: UUID | None = None,
+        review_token_hash: str | None = None,
+    ) -> QuoteSubmissionPublic:
+        if (review_id is None) == (review_token_hash is None):
+            raise ValueError("Exactly one review lookup method is required.")
+        self._last_submission_was_replay = False
         async with self._mutation_transaction():
             await self._renew_and_lock_guest(guest=guest)
             operation = await self._session.scalar(
@@ -339,15 +377,16 @@ class QuotationService:
             draft = await self._locked_draft(guest=guest)
             if draft is None or draft.version != expected_version:
                 raise QuoteVersionConflict
-            review = await self._session.scalar(
-                select(ProtectedReview)
-                .where(
-                    ProtectedReview.token_hash == hashlib.sha256(review_token.encode()).hexdigest(),
-                    ProtectedReview.guest_session_id == guest.guest_session_id,
-                    ProtectedReview.draft_id == draft.id,
-                )
-                .with_for_update()
+            review_query = select(ProtectedReview).where(
+                ProtectedReview.guest_session_id == guest.guest_session_id,
+                ProtectedReview.draft_id == draft.id,
             )
+            if review_id is not None:
+                review_query = review_query.where(ProtectedReview.id == review_id)
+            else:
+                assert review_token_hash is not None
+                review_query = review_query.where(ProtectedReview.token_hash == review_token_hash)
+            review = await self._session.scalar(review_query.with_for_update())
             if (
                 review is None
                 or review.draft_version != draft.version

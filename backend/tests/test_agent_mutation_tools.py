@@ -220,26 +220,22 @@ async def test_quote_submission_reuses_server_operation_id_and_creates_one_outbo
     draft = await tools.add_quote_item(
         AddQuoteItemInput(sku="PPE-NIT-M", quantity=2), action_ordinal=0
     )
-    review = await QuotationService(session, get_settings()).review_draft(
+    await QuotationService(session, get_settings()).review_draft(
         guest=guest,
         expected_version=draft.version,
         contact={"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.test"},
         fulfillment="cali_pickup",
         delivery_city=None,
     )
+    confirmation_id = uuid4()
     protected = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
-            review_state=ServerHeldReviewState(
-                quote_review_token=review.review_token,
-                quote_guest_session_id=guest.guest_session_id,
-                quote_expected_version=draft.version,
-                quote_confirmed=True,
-            ),
+            review_state=await _quote_review_state(session, guest, draft.version, confirmation_id),
         )
     )
     first = await protected.submit_quote_request(
@@ -261,26 +257,22 @@ async def test_stale_or_expired_server_held_review_never_submits(
     draft = await tools.add_quote_item(
         AddQuoteItemInput(sku="PPE-NIT-M", quantity=2), action_ordinal=0
     )
-    review = await QuotationService(session, get_settings()).review_draft(
+    await QuotationService(session, get_settings()).review_draft(
         guest=guest,
         expected_version=draft.version,
         contact={"first_name": "Ada", "last_name": "Lovelace", "phone": "555-0100"},
         fulfillment="cali_pickup",
         delivery_city=None,
     )
+    confirmation_id = uuid4()
     protected = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
-            review_state=ServerHeldReviewState(
-                quote_review_token=review.review_token,
-                quote_guest_session_id=guest.guest_session_id,
-                quote_expected_version=draft.version,
-                quote_confirmed=True,
-            ),
+            review_state=await _quote_review_state(session, guest, draft.version, confirmation_id),
         )
     )
     stored_review = await session.scalar(select(ProtectedReview))
@@ -301,26 +293,32 @@ async def test_quote_review_cannot_be_used_by_another_guest_session(
     draft = await tools.add_quote_item(
         AddQuoteItemInput(sku="PPE-NIT-M", quantity=2), action_ordinal=0
     )
-    review = await QuotationService(session, get_settings()).review_draft(
+    await QuotationService(session, get_settings()).review_draft(
         guest=guest,
         expected_version=draft.version,
         contact={"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.test"},
         fulfillment="cali_pickup",
         delivery_city=None,
     )
-    other_guest = (await SessionService(session, get_settings()).bootstrap(raw_token=None)).context
+    other_guest = GuestContext(
+        guest_session_id=uuid4(),
+        conversation_id=uuid4(),
+        expires_at=guest.expires_at,
+    )
+    confirmation_id = uuid4()
     other_tools = AgentMutationTools(
         AgentRuntimeContext(
             guest=other_guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
             review_state=ServerHeldReviewState(
-                quote_review_token=review.review_token,
+                quote_review_id=await session.scalar(select(ProtectedReview.id)),
                 quote_guest_session_id=guest.guest_session_id,
                 quote_expected_version=draft.version,
                 quote_confirmed=True,
+                quote_confirmation_client_message_id=confirmation_id,
             ),
         )
     )
@@ -340,26 +338,22 @@ async def test_draft_mutation_invalidates_server_held_quote_review(
     draft = await tools.add_quote_item(
         AddQuoteItemInput(sku="PPE-NIT-M", quantity=2), action_ordinal=0
     )
-    review = await QuotationService(session, get_settings()).review_draft(
+    await QuotationService(session, get_settings()).review_draft(
         guest=guest,
         expected_version=draft.version,
         contact={"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.test"},
         fulfillment="cali_pickup",
         delivery_city=None,
     )
+    confirmation_id = uuid4()
     protected = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
-            review_state=ServerHeldReviewState(
-                quote_review_token=review.review_token,
-                quote_guest_session_id=guest.guest_session_id,
-                quote_expected_version=draft.version,
-                quote_confirmed=True,
-            ),
+            review_state=await _quote_review_state(session, guest, draft.version, confirmation_id),
         )
     )
     await tools.add_quote_item(AddQuoteItemInput(sku="PPE-NIT-M", quantity=1), action_ordinal=1)
@@ -378,23 +372,19 @@ async def test_consumed_server_held_quote_review_cannot_authorize_a_new_action(
     draft = await tools.add_quote_item(
         AddQuoteItemInput(sku="PPE-NIT-M", quantity=2), action_ordinal=0
     )
-    review = await QuotationService(session, get_settings()).review_draft(
+    await QuotationService(session, get_settings()).review_draft(
         guest=guest,
         expected_version=draft.version,
         contact={"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.test"},
         fulfillment="cali_pickup",
         delivery_city=None,
     )
-    state = ServerHeldReviewState(
-        quote_review_token=review.review_token,
-        quote_guest_session_id=guest.guest_session_id,
-        quote_expected_version=draft.version,
-        quote_confirmed=True,
-    )
+    confirmation_id = uuid4()
+    state = await _quote_review_state(session, guest, draft.version, confirmation_id)
     first = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
@@ -407,7 +397,7 @@ async def test_consumed_server_held_quote_review_cannot_authorize_a_new_action(
     second = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
@@ -416,7 +406,7 @@ async def test_consumed_server_held_quote_review_cannot_authorize_a_new_action(
     )
     with pytest.raises(QuoteVersionConflict):
         await second.submit_quote_request(
-            ConfirmProtectedActionInput(confirmation=True), action_ordinal=0
+            ConfirmProtectedActionInput(confirmation=True), action_ordinal=1
         )
     assert await session.scalar(select(func.count()).select_from(QuoteSubmission)) == 1
 
@@ -426,7 +416,7 @@ async def test_support_submission_replays_one_inquiry_and_one_outbox_job(
     runtime: tuple[AsyncSession, GuestContext, AgentMutationTools],
 ) -> None:
     session, guest, _ = runtime
-    review = await SupportInquiryService(session, get_settings()).review(
+    await SupportInquiryService(session, get_settings()).review(
         guest=guest,
         opt_in=True,
         reuse_contact=False,
@@ -435,18 +425,15 @@ async def test_support_submission_replays_one_inquiry_and_one_outbox_job(
         summary="Please explain the synthetic catalog experience.",
         conversation_context=None,
     )
+    confirmation_id = uuid4()
     protected = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
-            review_state=ServerHeldReviewState(
-                support_review_token=review.review_token,
-                support_guest_session_id=guest.guest_session_id,
-                support_confirmed=True,
-            ),
+            review_state=await _support_review_state(session, guest, confirmation_id),
         )
     )
     first = await protected.submit_support_inquiry(
@@ -466,7 +453,7 @@ async def test_invalid_server_held_support_review_never_submits(
     runtime: tuple[AsyncSession, GuestContext, AgentMutationTools], review_state: str
 ) -> None:
     session, guest, _ = runtime
-    review = await SupportInquiryService(session, get_settings()).review(
+    await SupportInquiryService(session, get_settings()).review(
         guest=guest,
         opt_in=True,
         reuse_contact=False,
@@ -481,18 +468,15 @@ async def test_invalid_server_held_support_review_never_submits(
         stored_review.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     else:
         stored_review.invalidated_at = datetime.now(UTC)
+    confirmation_id = uuid4()
     protected = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
-            review_state=ServerHeldReviewState(
-                support_review_token=review.review_token,
-                support_guest_session_id=guest.guest_session_id,
-                support_confirmed=True,
-            ),
+            review_state=await _support_review_state(session, guest, confirmation_id),
         )
     )
     with pytest.raises(SupportReviewInvalid):
@@ -508,7 +492,7 @@ async def test_consumed_and_cross_session_support_reviews_cannot_submit_again(
     runtime: tuple[AsyncSession, GuestContext, AgentMutationTools],
 ) -> None:
     session, guest, _ = runtime
-    review = await SupportInquiryService(session, get_settings()).review(
+    await SupportInquiryService(session, get_settings()).review(
         guest=guest,
         opt_in=True,
         reuse_contact=False,
@@ -517,15 +501,12 @@ async def test_consumed_and_cross_session_support_reviews_cannot_submit_again(
         summary="Please explain the synthetic catalog experience.",
         conversation_context=None,
     )
-    state = ServerHeldReviewState(
-        support_review_token=review.review_token,
-        support_guest_session_id=guest.guest_session_id,
-        support_confirmed=True,
-    )
+    confirmation_id = uuid4()
+    state = await _support_review_state(session, guest, confirmation_id)
     first = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
@@ -538,7 +519,7 @@ async def test_consumed_and_cross_session_support_reviews_cannot_submit_again(
     consumed = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
@@ -547,13 +528,17 @@ async def test_consumed_and_cross_session_support_reviews_cannot_submit_again(
     )
     with pytest.raises(SupportReviewInvalid):
         await consumed.submit_support_inquiry(
-            ConfirmProtectedActionInput(confirmation=True), action_ordinal=0
+            ConfirmProtectedActionInput(confirmation=True), action_ordinal=1
         )
-    other_guest = (await SessionService(session, get_settings()).bootstrap(raw_token=None)).context
+    other_guest = GuestContext(
+        guest_session_id=uuid4(),
+        conversation_id=uuid4(),
+        expires_at=guest.expires_at,
+    )
     cross_session = AgentMutationTools(
         AgentRuntimeContext(
             guest=other_guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
@@ -576,35 +561,33 @@ async def test_quote_retry_reconciles_an_already_committed_operation(
     draft = await tools.add_quote_item(
         AddQuoteItemInput(sku="PPE-NIT-M", quantity=2), action_ordinal=0
     )
-    review = await QuotationService(session, get_settings()).review_draft(
+    await QuotationService(session, get_settings()).review_draft(
         guest=guest,
         expected_version=draft.version,
         contact={"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.test"},
         fulfillment="cali_pickup",
         delivery_city=None,
     )
+    confirmation_id = uuid4()
     protected = AgentMutationTools(
         AgentRuntimeContext(
             guest=guest,
-            client_message_id=uuid4(),
+            client_message_id=confirmation_id,
             session=session,
             quotations=QuotationService(session, get_settings()),
             support=SupportInquiryService(session, get_settings()),
-            review_state=ServerHeldReviewState(
-                quote_review_token=review.review_token,
-                quote_guest_session_id=guest.guest_session_id,
-                quote_expected_version=draft.version,
-                quote_confirmed=True,
-            ),
+            review_state=await _quote_review_state(session, guest, draft.version, confirmation_id),
         )
     )
     confirmation = ConfirmProtectedActionInput(confirmation=True)
     operation_id, _ = await protected._operation_id(  # noqa: SLF001 - simulate lost response after commit.
         "submit_quote_request", 0, confirmation, draft.version
     )
-    committed = await QuotationService(session, get_settings()).submit_draft(
+    review_id = await session.scalar(select(ProtectedReview.id))
+    assert review_id is not None
+    committed = await QuotationService(session, get_settings()).submit_draft_by_review_id(
         guest=guest,
-        review_token=review.review_token,
+        review_id=review_id,
         expected_version=draft.version,
         operation_id=operation_id,
     )
@@ -612,6 +595,40 @@ async def test_quote_retry_reconciles_an_already_committed_operation(
     assert recovered.reference == committed.reference
     assert await session.scalar(select(func.count()).select_from(QuoteSubmission)) == 1
     assert await session.scalar(select(func.count()).select_from(OutboxJob)) == 1
+
+
+async def _quote_review_state(
+    session: AsyncSession,
+    guest: GuestContext,
+    expected_version: int,
+    confirmation_id: UUID,
+) -> ServerHeldReviewState:
+    review_id = await session.scalar(
+        select(ProtectedReview.id).where(ProtectedReview.guest_session_id == guest.guest_session_id)
+    )
+    assert review_id is not None
+    return ServerHeldReviewState(
+        quote_review_id=review_id,
+        quote_guest_session_id=guest.guest_session_id,
+        quote_expected_version=expected_version,
+        quote_confirmed=True,
+        quote_confirmation_client_message_id=confirmation_id,
+    )
+
+
+async def _support_review_state(
+    session: AsyncSession, guest: GuestContext, confirmation_id: UUID
+) -> ServerHeldReviewState:
+    review_id = await session.scalar(
+        select(SupportReview.id).where(SupportReview.guest_session_id == guest.guest_session_id)
+    )
+    assert review_id is not None
+    return ServerHeldReviewState(
+        support_review_id=review_id,
+        support_guest_session_id=guest.guest_session_id,
+        support_confirmed=True,
+        support_confirmation_client_message_id=confirmation_id,
+    )
 
 
 async def _committed_guest_context() -> tuple[GuestContext, UUID, bool]:
