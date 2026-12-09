@@ -55,15 +55,17 @@ class ProtectedActionUnavailable(Exception):
 
 @dataclass(frozen=True)
 class ServerHeldReviewState:
-    """Tokens stay in trusted runtime memory and are never model-visible tool fields."""
+    """Opaque database review handles; raw tokens never enter agent state or tool fields."""
 
-    quote_review_token: str | None = field(default=None, repr=False)
+    quote_review_id: UUID | None = None
     quote_guest_session_id: UUID | None = None
     quote_expected_version: int | None = None
     quote_confirmed: bool = False
-    support_review_token: str | None = field(default=None, repr=False)
+    quote_confirmation_client_message_id: UUID | None = None
+    support_review_id: UUID | None = None
     support_guest_session_id: UUID | None = None
     support_confirmed: bool = False
+    support_confirmation_client_message_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -149,8 +151,9 @@ class AgentMutationTools:
         if (
             not value.confirmation
             or not state.quote_confirmed
-            or state.quote_review_token is None
+            or state.quote_review_id is None
             or state.quote_guest_session_id != self._runtime.guest.guest_session_id
+            or state.quote_confirmation_client_message_id != self._runtime.client_message_id
         ):
             raise ProtectedActionUnavailable
         if state.quote_expected_version is None:
@@ -164,9 +167,9 @@ class AgentMutationTools:
             )
             if reconciled is not None:
                 return reconciled
-            return await self._runtime.quotations.submit_draft(
+            return await self._runtime.quotations.submit_draft_by_review_id(
                 guest=self._runtime.guest,
-                review_token=state.quote_review_token,
+                review_id=state.quote_review_id,
                 expected_version=state.quote_expected_version,
                 operation_id=operation_id,
             )
@@ -178,8 +181,9 @@ class AgentMutationTools:
         if (
             not value.confirmation
             or not state.support_confirmed
-            or state.support_review_token is None
+            or state.support_review_id is None
             or state.support_guest_session_id != self._runtime.guest.guest_session_id
+            or state.support_confirmation_client_message_id != self._runtime.client_message_id
         ):
             raise ProtectedActionUnavailable
         async with self._transaction():
@@ -191,9 +195,9 @@ class AgentMutationTools:
             )
             if reconciled is not None:
                 return reconciled
-            return await self._runtime.support.submit(
+            return await self._runtime.support.submit_by_review_id(
                 guest=self._runtime.guest,
-                review_token=state.support_review_token,
+                review_id=state.support_review_id,
                 operation_id=operation_id,
             )
 

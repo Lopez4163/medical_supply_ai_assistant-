@@ -96,8 +96,36 @@ class SupportInquiryService:
     async def submit(
         self, *, guest: GuestContext, review_token: str, operation_id: UUID
     ) -> SupportInquiryPublic:
+        return await self._submit_with_review(
+            guest=guest,
+            operation_id=operation_id,
+            fingerprint=self._fingerprint("submit_support", {"review_token": review_token}),
+            review_token_hash=hashlib.sha256(review_token.encode()).hexdigest(),
+        )
+
+    async def submit_by_review_id(
+        self, *, guest: GuestContext, review_id: UUID, operation_id: UUID
+    ) -> SupportInquiryPublic:
+        """Submit through a server-held review record, never a model-visible token."""
+        return await self._submit_with_review(
+            guest=guest,
+            operation_id=operation_id,
+            fingerprint=self._fingerprint("submit_support", {"review_id": str(review_id)}),
+            review_id=review_id,
+        )
+
+    async def _submit_with_review(
+        self,
+        *,
+        guest: GuestContext,
+        operation_id: UUID,
+        fingerprint: str,
+        review_id: UUID | None = None,
+        review_token_hash: str | None = None,
+    ) -> SupportInquiryPublic:
+        if (review_id is None) == (review_token_hash is None):
+            raise ValueError("Exactly one review lookup method is required.")
         self._last_submission_was_replay = False
-        fingerprint = self._fingerprint("submit_support", {"review_token": review_token})
         async with self._mutation_transaction():
             await self._renew_and_lock_guest(guest=guest)
             operation = await self._session.scalar(
@@ -116,14 +144,15 @@ class SupportInquiryService:
                     raise SupportIdempotencyPayloadMismatch
                 self._last_submission_was_replay = True
                 return SupportInquiryPublic.model_validate(operation.result_json)
-            review = await self._session.scalar(
-                select(SupportReview)
-                .where(
-                    SupportReview.token_hash == hashlib.sha256(review_token.encode()).hexdigest(),
-                    SupportReview.guest_session_id == guest.guest_session_id,
-                )
-                .with_for_update()
+            review_query = select(SupportReview).where(
+                SupportReview.guest_session_id == guest.guest_session_id,
             )
+            if review_id is not None:
+                review_query = review_query.where(SupportReview.id == review_id)
+            else:
+                assert review_token_hash is not None
+                review_query = review_query.where(SupportReview.token_hash == review_token_hash)
+            review = await self._session.scalar(review_query.with_for_update())
             if (
                 review is None
                 or review.consumed_at is not None
